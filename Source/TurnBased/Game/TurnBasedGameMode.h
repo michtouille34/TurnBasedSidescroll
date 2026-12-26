@@ -17,11 +17,11 @@ public:
 	virtual AActor* FindPlayerStart_Implementation(AController* Player, const FString& IncomingName) override;
 
 	/**
-	 * Construit le niveau de demo au lancement. Desactive-le (dans un Blueprint
-	 * enfant de ce GameMode) quand tu auras tes propres maps.
+	 * Construit le niveau de demo au lancement, au lieu d'utiliser la map ouverte.
+	 * Desactive par defaut : voir ADemoGameMode pour l'activer sur une map.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Demo")
-	bool bUseDemoLevel = true;
+	bool bUseDemoLevel = false;
 
 	/** Position du niveau de demo (en hauteur pour ne pas toucher le sol de la map de base). */
 	UPROPERTY(EditAnywhere, Category = "Demo")
@@ -29,4 +29,14 @@ public:
 
 private:
 	ADemoLevelBuilder* GetOrSpawnDemoLevel();
+};
+
+/** A choisir dans World Settings > GameMode Override pour jouer le niveau de demo genere par code. */
+UCLASS()
+class TURNBASED_API ADemoGameMode : public ATurnBasedGameMode
+{
+	GENERATED_BODY()
+
+public:
+	ADemoGameMode() { bUseDemoLevel = true; }
 };

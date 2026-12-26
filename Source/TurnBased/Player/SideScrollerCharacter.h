@@ -10,6 +10,7 @@ class UStaticMeshComponent;
 class UInputAction;
 class UInputMappingContext;
 class UCombatantComponent;
+class UCombatFeedbackComponent;
 struct FInputActionValue;
 
 /**
@@ -39,6 +40,9 @@ public:
 
 	/** Petit rebond quand on saute sur un ennemi. */
 	void BounceOffEnemy();
+
+	/** Secoue brievement la camera. Strength = amplitude de depart, en unites. */
+	void ShakeCamera(float Strength);
 
 	void SetCheckpoint(const FVector& Location);
 	void RespawnAtCheckpoint();
@@ -91,6 +95,10 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UCombatantComponent> Combatant;
 
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UCombatFeedbackComponent> Feedback;
+
+	float CameraShakeStrength = 0.f;
 	bool bInCombat = false;
 	float InvulnerableUntil = 0.f;
 	FVector CheckpointLocation = FVector::ZeroVector;

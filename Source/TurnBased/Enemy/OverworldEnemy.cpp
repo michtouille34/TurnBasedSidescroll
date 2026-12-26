@@ -1,6 +1,7 @@
 #include "Enemy/OverworldEnemy.h"
 
 #include "Combat/CombatantComponent.h"
+#include "Combat/CombatFeedbackComponent.h"
 #include "Combat/CombatSubsystem.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -68,6 +69,16 @@ AOverworldEnemy::AOverworldEnemy()
 	Combatant->Stats.Defense = 1;
 	Combatant->Stats.Speed = 4;
 	Combatant->XPReward = 8;
+
+	Feedback = CreateDefaultSubobject<UCombatFeedbackComponent>(TEXT("Feedback"));
+}
+
+void AOverworldEnemy::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	// Couleurs visibles dans l'editeur.
+	TBVisuals::SetColor(Body, Color);
+	TBVisuals::SetColor(Eye, FLinearColor::White);
 }
 
 void AOverworldEnemy::BeginPlay()
@@ -76,7 +87,7 @@ void AOverworldEnemy::BeginPlay()
 
 	HomeX = GetActorLocation().X;
 	GetCharacterMovement()->MaxWalkSpeed = PatrolSpeed;
-	TBVisuals::SetColor(Body, Color);
+	Feedback->Setup(Body, Color, Eye);
 	TBVisuals::SetColor(Eye, FLinearColor::White);
 }
 

@@ -29,6 +29,12 @@ ACheckpoint::ACheckpoint()
 	}
 }
 
+void ACheckpoint::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	TBVisuals::SetColor(Pillar, FLinearColor(0.2f, 0.8f, 0.3f)); // visible dans l'editeur
+}
+
 void ACheckpoint::BeginPlay()
 {
 	Super::BeginPlay();

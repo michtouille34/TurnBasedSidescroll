@@ -2,6 +2,8 @@
 
 #include "Camera/CameraComponent.h"
 #include "Combat/CombatantComponent.h"
+#include "Combat/CombatFeedbackComponent.h"
+#include "Combat/CombatSubsystem.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "EnhancedInputComponent.h"
@@ -83,13 +85,15 @@ ASideScrollerCharacter::ASideScrollerCharacter()
 	Combatant->Stats.Attack = 8;
 	Combatant->Stats.Defense = 3;
 	Combatant->Stats.Speed = 6;
+
+	Feedback = CreateDefaultSubobject<UCombatFeedbackComponent>(TEXT("Feedback"));
 }
 
 void ASideScrollerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
-	TBVisuals::SetColor(Body, FLinearColor(0.1f, 0.35f, 0.9f));
+	Feedback->Setup(Body, FLinearColor(0.1f, 0.35f, 0.9f), Visor);
 	TBVisuals::SetColor(Visor, FLinearColor(1.f, 0.9f, 0.3f));
 	CheckpointLocation = GetActorLocation();
 }
@@ -102,6 +106,12 @@ void ASideScrollerCharacter::Tick(float DeltaSeconds)
 	const float TargetLength = bInCombat ? CombatArmLength : ExploreArmLength;
 	CameraBoom->TargetArmLength = FMath::FInterpTo(CameraBoom->TargetArmLength, TargetLength, DeltaSeconds, 4.f);
 
+	// Secousse de camera qui s'amortit apres un impact.
+	CameraShakeStrength = FMath::FInterpTo(CameraShakeStrength, 0.f, DeltaSeconds, 9.f);
+	Camera->SetRelativeLocation(FVector(0.f,
+		FMath::FRandRange(-1.f, 1.f) * CameraShakeStrength,
+		FMath::FRandRange(-1.f, 1.f) * CameraShakeStrength));
+
 	// Clignotement pendant l'invulnerabilite.
 	const bool bBlink = IsInvulnerable() && FMath::Fmod(GetWorld()->GetTimeSeconds(), 0.2f) < 0.1f;
 	Body->SetVisibility(!bBlink);
@@ -110,6 +120,11 @@ void ASideScrollerCharacter::Tick(float DeltaSeconds)
 	{
 		RespawnAtCheckpoint();
 	}
+}
+
+void ASideScrollerCharacter::ShakeCamera(float Strength)
+{
+	CameraShakeStrength = FMath::Max(CameraShakeStrength, Strength);
 }
 
 void ASideScrollerCharacter::EnsureDefaultInput()
@@ -188,6 +203,11 @@ void ASideScrollerCharacter::StartJump()
 	if (!bInCombat)
 	{
 		Jump();
+	}
+	else if (UCombatSubsystem* Combat = GetWorld()->GetSubsystem<UCombatSubsystem>())
+	{
+		// En combat, la touche de saut sert a viser l'impact (coup parfait / parade).
+		Combat->SubmitTimedPress();
 	}
 }
 

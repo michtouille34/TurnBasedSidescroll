@@ -31,6 +31,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat")
 	bool bCanFleeFrom = true;
 
+	/** Particularite de cet ennemi (sans effet sur le heros). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combat")
+	ECombatTrait Trait = ECombatTrait::None;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
 	int32 HP = 0;
 
@@ -47,11 +51,32 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
 	bool bDefending = false;
 
-	/** Applique des degats bruts (la defense est soustraite ici). Renvoie les degats reellement subis. */
-	int32 ReceiveDamage(int32 RawDamage);
+	/**
+	 * Applique des degats bruts (la defense est soustraite ici). Renvoie les degats reellement subis.
+	 * Multiplier s'applique apres la defense et la garde (coup parfait, parade...).
+	 */
+	int32 ReceiveDamage(int32 RawDamage, float Multiplier = 1.f);
 
 	bool IsDead() const { return HP <= 0; }
 	void RestoreFull();
+
+	/** Competences choisies par le heros. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
+	TArray<EHeroSkill> Skills;
+
+	bool HasSkill(EHeroSkill Skill) const { return Skills.Contains(Skill); }
+
+	/** Remet a zero ce qui ne dure qu'un combat. */
+	void BeginCombat();
+
+	/** Rend des PV sans depasser le maximum. Renvoie les PV reellement rendus. */
+	int32 Heal(int32 Amount);
+
+	/** Second souffle : vrai si la competence peut encore sauver le heros dans ce combat. */
+	bool IsSecondWindReady() const { return HasSkill(EHeroSkill::SecondWind) && !bSecondWindUsed; }
+
+	/** Mort-vivant : se releve une seule fois avec une partie de ses PV. Renvoie vrai s'il s'est releve. */
+	bool TryRevive();
 	bool SpendEnergy(int32 Amount);
 	void AddEnergy(int32 Amount);
 
@@ -62,4 +87,8 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+
+private:
+	bool bReviveUsed = false;
+	bool bSecondWindUsed = false;
 };

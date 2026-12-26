@@ -27,6 +27,33 @@ enum class ECombatState : uint8
 	Fled
 };
 
+/** Particularite d'un ennemi en combat. */
+UENUM(BlueprintType)
+enum class ECombatTrait : uint8
+{
+	None    UMETA(DisplayName = "Aucune"),
+	/** Esquive souvent les coups, sauf les coups parfaits. */
+	Evasive UMETA(DisplayName = "Insaisissable"),
+	/** Se releve une fois apres avoir ete vaincu. */
+	Undying UMETA(DisplayName = "Mort-vivant"),
+	/** Pas d'attaque lourde au hasard, mais un coup devastateur a rythme fixe. */
+	Charger UMETA(DisplayName = "Colosse")
+};
+
+/** Competences passives que le heros peut choisir en montant de niveau. Textes dans HeroSkills.cpp. */
+UENUM(BlueprintType)
+enum class EHeroSkill : uint8
+{
+	Vampirism,
+	KeenEye,
+	CriticalStrike,
+	Riposte,
+	Thrifty,
+	IronGuard,
+	SecondWind,
+	HeavyLanding
+};
+
 /** Statistiques de base d'un combattant. */
 USTRUCT(BlueprintType)
 struct FCombatStats

@@ -1,6 +1,7 @@
 #include "Combat/CombatSubsystem.h"
 
 #include "Combat/CombatantComponent.h"
+#include "Combat/CombatFeedbackComponent.h"
 #include "Enemy/OverworldEnemy.h"
 #include "Engine/World.h"
 #include "Player/SideScrollerCharacter.h"
@@ -9,6 +10,12 @@
 namespace
 {
 	constexpr float StepDelay = 0.9f;
+
+	// Duree de l'elan avant l'impact (temps laisse au joueur pour viser le bon moment).
+	constexpr float HeroWindup = 1.2f;
+	constexpr float HeroPowerWindup = 1.5f;
+	constexpr float EnemyWindupMin = 1.3f;
+	constexpr float EnemyWindupMax = 1.9f;
 }
 
 UCombatantComponent* UCombatSubsystem::GetHeroCombatant() const
@@ -32,22 +39,33 @@ bool UCombatSubsystem::StartCombat(ASideScrollerCharacter* InHero, AOverworldEne
 	Enemy = InEnemy;
 	UCombatantComponent* H = InHero->GetCombatant();
 	UCombatantComponent* E = InEnemy->GetCombatant();
-	H->bDefending = false;
-	E->bDefending = false;
+	H->BeginCombat();
+	E->BeginCombat();
+	bEnemyHeavyAttackPlanned = false;
+	HeroTurnCount = 0;
 
 	InHero->EnterCombat(InEnemy);
 	InEnemy->EnterCombat(InHero);
 	SetState(ECombatState::Intro);
 
 	Log(FString::Printf(TEXT("Combat contre %s !"), *E->DisplayName));
+	switch (E->Trait)
+	{
+	case ECombatTrait::Evasive: Log(TEXT("Insaisissable : seul un coup parfait la touche à coup sûr.")); break;
+	case ECombatTrait::Undying: Log(TEXT("Mort-vivant : il pourrait bien se relever...")); break;
+	case ECombatTrait::Charger: Log(TEXT("Colosse : il charge régulièrement un coup dévastateur.")); break;
+	default: break;
+	}
 
 	if (bHeroFirstStrike)
 	{
-		const int32 Damage = E->ReceiveDamage(H->Stats.Attack);
+		const bool bHeavyLanding = H->HasSkill(EHeroSkill::HeavyLanding);
+		const int32 Damage = E->ReceiveDamage(H->Stats.Attack, bHeavyLanding ? 2.f : 1.f);
+		NotifyHit(InEnemy, Damage, bHeavyLanding, false);
 		Log(FString::Printf(TEXT("Attaque surprise ! %s subit %d dégâts."), *E->DisplayName, Damage));
 		if (E->IsDead())
 		{
-			After(StepDelay, [this]() { EndCombat(ECombatState::Victory); });
+			After(StepDelay, [this]() { AfterHeroAction(); });
 		}
 		else
 		{
@@ -72,8 +90,28 @@ void UCombatSubsystem::BeginHeroTurn()
 	UCombatantComponent* H = GetHeroCombatant();
 	H->bDefending = false;
 	H->AddEnergy(1);
+
+	// L'ennemi choisit son attaque lourde des maintenant, pour que le joueur puisse y repondre.
+	// Le Colosse suit un rythme fixe (tours 2, 5, 8...), les autres tirent au sort.
+	++HeroTurnCount;
+	const bool bCharger = GetEnemyCombatant()->Trait == ECombatTrait::Charger;
+	bEnemyHeavyAttackPlanned = bCharger
+		? HeroTurnCount % ChargeInterval == ChargeInterval - 1
+		: FMath::RandRange(1, 100) <= HeavyAttackChance;
+
 	SetState(ECombatState::PlayerTurn);
-	Log(TEXT("À toi de jouer !"));
+	if (bEnemyHeavyAttackPlanned && bCharger)
+	{
+		Log(FString::Printf(TEXT("%s charge un coup DÉVASTATEUR ! Défends-toi !"), *GetEnemyCombatant()->DisplayName));
+	}
+	else if (bEnemyHeavyAttackPlanned)
+	{
+		Log(FString::Printf(TEXT("%s arme une attaque lourde ! Défends-toi ou finis-le vite."), *GetEnemyCombatant()->DisplayName));
+	}
+	else
+	{
+		Log(TEXT("À toi de jouer !"));
+	}
 }
 
 void UCombatSubsystem::SubmitPlayerAction(ECombatAction Action)
@@ -90,20 +128,20 @@ void UCombatSubsystem::SubmitPlayerAction(ECombatAction Action)
 	{
 	case ECombatAction::Attack:
 	{
-		const int32 Damage = E->ReceiveDamage(H->Stats.Attack + FMath::RandRange(-1, 2));
-		Log(FString::Printf(TEXT("Tu attaques : %s subit %d dégâts."), *E->DisplayName, Damage));
-		break;
+		SetState(ECombatState::Resolving);
+		BeginStrike(HeroWindup, [this](bool bPerfect) { ResolveHeroStrike(false, bPerfect); });
+		return;
 	}
 	case ECombatAction::PowerStrike:
 	{
-		if (!H->SpendEnergy(PowerStrikeCost))
+		if (!H->SpendEnergy(GetPowerStrikeCost()))
 		{
-			Log(FString::Printf(TEXT("Pas assez d'énergie (%d requis)."), PowerStrikeCost));
+			Log(FString::Printf(TEXT("Pas assez d'énergie (%d requis)."), GetPowerStrikeCost()));
 			return; // le joueur peut choisir autre chose
 		}
-		const int32 Damage = E->ReceiveDamage(H->Stats.Attack * 2 + FMath::RandRange(0, 3));
-		Log(FString::Printf(TEXT("Coup puissant ! %s subit %d dégâts."), *E->DisplayName, Damage));
-		break;
+		SetState(ECombatState::Resolving);
+		BeginStrike(HeroPowerWindup, [this](bool bPerfect) { ResolveHeroStrike(true, bPerfect); });
+		return;
 	}
 	case ECombatAction::Defend:
 	{
@@ -134,6 +172,133 @@ void UCombatSubsystem::SubmitPlayerAction(ECombatAction Action)
 	After(StepDelay, [this]() { AfterHeroAction(); });
 }
 
+void UCombatSubsystem::BeginStrike(float Windup, TFunction<void(bool)> OnImpact)
+{
+	const UWorld* World = GetWorld();
+	StrikeStartTime = World ? World->GetTimeSeconds() : 0.f;
+	StrikeWindup = Windup;
+	bTimingAttempted = false;
+	bTimingSuccess = false;
+	bStrikeActive = true;
+
+	After(Windup, [this, OnImpact = MoveTemp(OnImpact)]()
+	{
+		bStrikeActive = false;
+		OnImpact(bTimingSuccess);
+	});
+}
+
+void UCombatSubsystem::SubmitTimedPress()
+{
+	if (!bStrikeActive || bTimingAttempted)
+	{
+		return;
+	}
+	bTimingSuccess = IsInTimingWindow();
+	bTimingAttempted = true;
+}
+
+float UCombatSubsystem::GetStrikeProgress() const
+{
+	const UWorld* World = GetWorld();
+	if (!bStrikeActive || !World || StrikeWindup <= 0.f)
+	{
+		return 0.f;
+	}
+	return FMath::Clamp((World->GetTimeSeconds() - StrikeStartTime) / StrikeWindup, 0.f, 1.f);
+}
+
+bool UCombatSubsystem::IsInTimingWindow() const
+{
+	return bStrikeActive && (1.f - GetStrikeProgress()) * StrikeWindup <= GetTimingWindow();
+}
+
+bool UCombatSubsystem::HeroHasSkill(EHeroSkill Skill) const
+{
+	const UCombatantComponent* H = GetHeroCombatant();
+	return H && H->HasSkill(Skill);
+}
+
+int32 UCombatSubsystem::GetPowerStrikeCost() const
+{
+	return HeroHasSkill(EHeroSkill::Thrifty) ? PowerStrikeCost - 1 : PowerStrikeCost;
+}
+
+float UCombatSubsystem::GetTimingWindow() const
+{
+	return HeroHasSkill(EHeroSkill::KeenEye) ? KeenEyeTimingWindow : TimingWindow;
+}
+
+float UCombatSubsystem::GetTimingWindowStart() const
+{
+	return StrikeWindup > 0.f ? FMath::Clamp(1.f - GetTimingWindow() / StrikeWindup, 0.f, 1.f) : 1.f;
+}
+
+const AActor* UCombatSubsystem::GetStrikeAttacker() const
+{
+	if (!bStrikeActive)
+	{
+		return nullptr;
+	}
+	if (State == ECombatState::EnemyTurn)
+	{
+		return Enemy.Get();
+	}
+	return Hero.Get();
+}
+
+void UCombatSubsystem::NotifyHit(AActor* Target, int32 Damage, bool bHeavy, bool bTimed)
+{
+	if (!Target)
+	{
+		return;
+	}
+	if (UCombatFeedbackComponent* Feedback = Target->FindComponentByClass<UCombatFeedbackComponent>())
+	{
+		Feedback->PlayHit(bHeavy ? 1.8f : 1.f);
+	}
+	if (Hero.IsValid())
+	{
+		Hero->ShakeCamera(bHeavy ? 22.f : 10.f);
+	}
+	OnHit.Broadcast(Target, Damage, bTimed);
+}
+
+void UCombatSubsystem::ResolveHeroStrike(bool bPowerStrike, bool bPerfect)
+{
+	if (!HasValidParticipants())
+	{
+		Abort();
+		return;
+	}
+	UCombatantComponent* H = GetHeroCombatant();
+	UCombatantComponent* E = GetEnemyCombatant();
+
+	if (E->Trait == ECombatTrait::Evasive && !bPerfect && FMath::RandRange(1, 100) <= DodgeChance)
+	{
+		Log(FString::Printf(TEXT("%s esquive ! Vise la zone verte pour la toucher à coup sûr."), *E->DisplayName));
+		OnHit.Broadcast(Enemy.Get(), 0, false);
+		After(StepDelay, [this]() { AfterHeroAction(); });
+		return;
+	}
+
+	const int32 RawDamage = bPowerStrike
+		? H->Stats.Attack * 2 + FMath::RandRange(0, 3)
+		: H->Stats.Attack + FMath::RandRange(-1, 2);
+	const float PerfectMultiplier = H->HasSkill(EHeroSkill::CriticalStrike) ? CriticalHitMultiplier : PerfectHitMultiplier;
+	const int32 Damage = E->ReceiveDamage(RawDamage, bPerfect ? PerfectMultiplier : 1.f);
+	const int32 Healed = H->HasSkill(EHeroSkill::Vampirism) ? H->Heal(FMath::Max(1, Damage / 4)) : 0;
+	NotifyHit(Enemy.Get(), Damage, bPowerStrike, bPerfect);
+	PerfectHitCount += bPerfect ? 1 : 0;
+	Log(FString::Printf(TEXT("%s%s %s subit %d dégâts.%s"),
+		bPerfect ? TEXT("PARFAIT ! ") : TEXT(""),
+		bPowerStrike ? TEXT("Coup puissant !") : TEXT("Tu attaques :"),
+		*E->DisplayName, Damage,
+		Healed > 0 ? *FString::Printf(TEXT(" (+%d PV)"), Healed) : TEXT("")));
+
+	After(StepDelay, [this]() { AfterHeroAction(); });
+}
+
 void UCombatSubsystem::AfterHeroAction()
 {
 	if (!HasValidParticipants())
@@ -141,14 +306,26 @@ void UCombatSubsystem::AfterHeroAction()
 		Abort();
 		return;
 	}
-	if (GetEnemyCombatant()->IsDead())
-	{
-		EndCombat(ECombatState::Victory);
-	}
-	else
+	if (!GetEnemyCombatant()->IsDead())
 	{
 		BeginEnemyTurn();
 	}
+	else if (ReviveEnemyOrWin())
+	{
+		After(StepDelay, [this]() { BeginEnemyTurn(); });
+	}
+}
+
+bool UCombatSubsystem::ReviveEnemyOrWin()
+{
+	UCombatantComponent* E = GetEnemyCombatant();
+	if (E->TryRevive())
+	{
+		Log(FString::Printf(TEXT("%s se relève avec %d PV !"), *E->DisplayName, E->HP));
+		return true;
+	}
+	EndCombat(ECombatState::Victory);
+	return false;
 }
 
 void UCombatSubsystem::BeginEnemyTurn()
@@ -160,44 +337,86 @@ void UCombatSubsystem::BeginEnemyTurn()
 	}
 	SetState(ECombatState::EnemyTurn);
 
-	UCombatantComponent* H = GetHeroCombatant();
 	UCombatantComponent* E = GetEnemyCombatant();
 	E->bDefending = false;
 
-	// IA simple : se protege parfois quand elle est faible, sinon attaque (parfois fort).
+	// IA simple : execute l'attaque lourde annoncee, sinon se protege parfois
+	// quand elle est faible, sinon attaque normalement.
+	const bool bHeavyAttack = bEnemyHeavyAttackPlanned;
 	const bool bLowHP = E->HP * 10 < E->Stats.MaxHP * 3;
-	const int32 Roll = FMath::RandRange(1, 100);
-	if (bLowHP && Roll <= 30)
+	if (!bHeavyAttack && bLowHP && FMath::RandRange(1, 100) <= 40)
 	{
 		E->bDefending = true;
 		Log(FString::Printf(TEXT("%s se protège."), *E->DisplayName));
+		After(StepDelay, [this]() { AfterEnemyAction(); });
+		return;
 	}
-	else if (Roll > 75)
+
+	// Elan de duree variable : la parade demande de regarder la barre, pas d'apprendre un rythme.
+	const float Windup = FMath::FRandRange(EnemyWindupMin, EnemyWindupMax);
+	BeginStrike(Windup, [this, bHeavyAttack](bool bParry) { ResolveEnemyStrike(bHeavyAttack, bParry); });
+}
+
+void UCombatSubsystem::ResolveEnemyStrike(bool bHeavyAttack, bool bParry)
+{
+	if (!HasValidParticipants())
 	{
-		const int32 Damage = H->ReceiveDamage(FMath::RoundToInt(E->Stats.Attack * 1.5f));
-		Log(FString::Printf(TEXT("%s lance une attaque lourde : tu subis %d dégâts !"), *E->DisplayName, Damage));
+		Abort();
+		return;
+	}
+	UCombatantComponent* H = GetHeroCombatant();
+	UCombatantComponent* E = GetEnemyCombatant();
+	bEnemyHeavyAttackPlanned = false;
+
+	const int32 RawDamage = bHeavyAttack
+		? FMath::RoundToInt(E->Stats.Attack * (E->Trait == ECombatTrait::Charger ? ChargeMultiplier : HeavyAttackMultiplier))
+		: E->Stats.Attack + FMath::RandRange(-1, 1);
+	const bool bSecondWindReady = H->IsSecondWindReady();
+	const int32 Damage = H->ReceiveDamage(RawDamage, bParry ? ParryMultiplier : 1.f);
+	NotifyHit(Hero.Get(), Damage, bHeavyAttack, bParry);
+	ParryCount += bParry ? 1 : 0;
+	Log(FString::Printf(TEXT("%s%s %s : tu subis %d dégâts."),
+		bParry ? TEXT("PARADE ! ") : TEXT(""),
+		*E->DisplayName,
+		bHeavyAttack ? TEXT("lance son attaque lourde") : TEXT("attaque"),
+		Damage));
+
+	if (bSecondWindReady && !H->IsSecondWindReady())
+	{
+		Log(TEXT("Second souffle ! Tu tiens encore debout."));
+	}
+	if (bParry && !H->IsDead() && H->HasSkill(EHeroSkill::Riposte))
+	{
+		const int32 RiposteDamage = E->ReceiveDamage(H->Stats.Attack, 0.5f);
+		NotifyHit(Enemy.Get(), RiposteDamage, false, false);
+		Log(FString::Printf(TEXT("Riposte ! %s subit %d dégâts."), *E->DisplayName, RiposteDamage));
+	}
+
+	After(StepDelay, [this]() { AfterEnemyAction(); });
+}
+
+void UCombatSubsystem::AfterEnemyAction()
+{
+	if (!HasValidParticipants())
+	{
+		Abort();
+	}
+	else if (GetHeroCombatant()->IsDead())
+	{
+		EndCombat(ECombatState::Defeat);
+	}
+	else if (GetEnemyCombatant()->IsDead())
+	{
+		// Vaincu par une riposte.
+		if (ReviveEnemyOrWin())
+		{
+			After(StepDelay, [this]() { BeginHeroTurn(); });
+		}
 	}
 	else
 	{
-		const int32 Damage = H->ReceiveDamage(E->Stats.Attack + FMath::RandRange(-1, 1));
-		Log(FString::Printf(TEXT("%s attaque : tu subis %d dégâts."), *E->DisplayName, Damage));
+		BeginHeroTurn();
 	}
-
-	After(StepDelay, [this]()
-	{
-		if (!HasValidParticipants())
-		{
-			Abort();
-		}
-		else if (GetHeroCombatant()->IsDead())
-		{
-			EndCombat(ECombatState::Defeat);
-		}
-		else
-		{
-			BeginHeroTurn();
-		}
-	});
 }
 
 void UCombatSubsystem::EndCombat(ECombatState Result)
@@ -207,6 +426,7 @@ void UCombatSubsystem::EndCombat(ECombatState Result)
 		Abort();
 		return;
 	}
+	bEnemyHeavyAttackPlanned = false;
 	SetState(Result);
 
 	UCombatantComponent* H = GetHeroCombatant();
@@ -218,22 +438,34 @@ void UCombatSubsystem::EndCombat(ECombatState Result)
 	{
 		Log(FString::Printf(TEXT("Victoire ! %s est vaincu. +%d XP"), *E->DisplayName, E->XPReward));
 		const int32 Levels = H->GainXP(E->XPReward);
+		PendingSkillChoices += Levels;
 		if (Levels > 0)
 		{
 			Log(FString::Printf(TEXT("Niveau %d atteint ! Stats améliorées, PV restaurés."), H->Level));
 		}
 		After(1.5f, [this]()
 		{
+			bool bLevelCompleted = false;
 			if (Enemy.IsValid())
 			{
+				bLevelCompleted = Enemy->bEndsLevel;
 				Enemy->OnDefeated();
 			}
 			Finish(false);
+			if (bLevelCompleted)
+			{
+				OnLevelCompleted.Broadcast();
+			}
+			else if (PendingSkillChoices > 0)
+			{
+				OnSkillChoiceAvailable.Broadcast();
+			}
 		});
 		break;
 	}
 	case ECombatState::Defeat:
 	{
+		++DefeatCount;
 		Log(TEXT("Tu es K.O... Retour au dernier checkpoint."));
 		After(1.8f, [this]()
 		{
@@ -275,6 +507,8 @@ void UCombatSubsystem::Finish(bool bKnockbackHero)
 	{
 		Hero->ExitCombat(bKnockbackHero ? Enemy.Get() : nullptr);
 	}
+	bStrikeActive = false;
+	bEnemyHeavyAttackPlanned = false;
 	Hero.Reset();
 	Enemy.Reset();
 	SetState(ECombatState::None);
@@ -315,7 +549,12 @@ void UCombatSubsystem::After(float Seconds, TFunction<void()> Callback)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().SetTimer(StepTimer,
-			FTimerDelegate::CreateWeakLambda(this, [Callback = MoveTemp(Callback)]() { Callback(); }),
+			FTimerDelegate::CreateWeakLambda(this, [Callback = MoveTemp(Callback)]()
+			{
+				// Copie locale : le callback peut relancer StepTimer, ce qui detruit ce delegate.
+				const TFunction<void()> LocalCallback = Callback;
+				LocalCallback();
+			}),
 			Seconds, false);
 	}
 }

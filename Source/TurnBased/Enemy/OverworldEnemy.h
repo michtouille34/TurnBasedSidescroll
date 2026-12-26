@@ -7,6 +7,7 @@
 class UBoxComponent;
 class UStaticMeshComponent;
 class UCombatantComponent;
+class UCombatFeedbackComponent;
 
 /**
  * Ennemi qui patrouille dans le niveau. S'il touche le heros, un combat au
@@ -22,6 +23,7 @@ public:
 	AOverworldEnemy();
 
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void OnConstruction(const FTransform& Transform) override;
 
 	UCombatantComponent* GetCombatant() const { return Combatant; }
 
@@ -40,6 +42,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Enemy")
 	FLinearColor Color = FLinearColor(0.85f, 0.1f, 0.1f);
 
+	/** Vaincre cet ennemi termine le niveau et affiche l'ecran de victoire. */
+	UPROPERTY(EditAnywhere, Category = "Enemy")
+	bool bEndsLevel = false;
+
 protected:
 	virtual void BeginPlay() override;
 
@@ -57,6 +63,9 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Components")
 	TObjectPtr<UCombatantComponent> Combatant;
+
+	UPROPERTY(VisibleAnywhere, Category = "Components")
+	TObjectPtr<UCombatFeedbackComponent> Feedback;
 
 	float HomeX = 0.f;
 	float PatrolDir = 1.f;
