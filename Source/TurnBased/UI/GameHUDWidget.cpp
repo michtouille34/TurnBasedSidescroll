@@ -5,6 +5,8 @@
 #include "Blueprint/WidgetTree.h"
 #include "Combat/CombatantComponent.h"
 #include "Combat/CombatSubsystem.h"
+#include "Combat/HeroClasses.h"
+#include "Combat/HeroItems.h"
 #include "Combat/HeroSkills.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
@@ -197,11 +199,38 @@ void UGameHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 				H->HP, H->Stats.MaxHP, H->Energy, H->Stats.MaxEnergy, H->Level, H->XP, H->XPToNextLevel())));
 
 			TArray<FString> SkillNames;
+			if (H->HeroClass != EHeroClass::None)
+			{
+				FString ClassName = HeroClasses::GetName(H->HeroClass);
+				const int32 Rage = FMath::RoundToInt((H->GetRageMultiplier() - 1.f) * 100.f);
+				if (Rage > 0)
+				{
+					ClassName += FString::Printf(TEXT(" (rage +%d %%)"), Rage);
+				}
+				SkillNames.Add(ClassName);
+			}
 			for (const EHeroSkill Skill : H->Skills)
 			{
 				SkillNames.Add(HeroSkills::Get(Skill).Name);
 			}
-			SkillsText->SetText(FText::FromString(FString::Join(SkillNames, TEXT("  ·  "))));
+			TArray<FString> ItemNames;
+			const UCombatSubsystem* CombatState = GetWorld()->GetSubsystem<UCombatSubsystem>();
+			for (const EHeroItem Item : H->Items)
+			{
+				FString ItemName = HeroItems::Get(Item).Name;
+				const int32 Combo = CombatState ? CombatState->GetComboPercent() : 0;
+				if (Item == EHeroItem::Metronome && Combo > 0)
+				{
+					ItemName += FString::Printf(TEXT(" (+%d %%)"), Combo);
+				}
+				ItemNames.Add(ItemName);
+			}
+			FString Build = FString::Join(SkillNames, TEXT("  ·  "));
+			if (ItemNames.Num() > 0)
+			{
+				Build += TEXT("\nObjets : ") + FString::Join(ItemNames, TEXT("  ·  "));
+			}
+			SkillsText->SetText(FText::FromString(Build));
 		}
 	}
 
@@ -211,8 +240,9 @@ void UGameHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 
 		if (const UCombatantComponent* E = Combat->GetEnemyCombatant())
 		{
-			EnemyText->SetText(FText::FromString(FString::Printf(TEXT("%s    PV %d/%d%s%s"),
+			EnemyText->SetText(FText::FromString(FString::Printf(TEXT("%s    PV %d/%d%s%s%s"),
 				*E->DisplayName, E->HP, E->Stats.MaxHP,
+				E->Poison > 0 ? *FString::Printf(TEXT("   Poison %d"), E->Poison) : TEXT(""),
 				E->bDefending ? TEXT("   (en garde)") : TEXT(""),
 				Combat->IsEnemyPreparingHeavyAttack() ? TEXT("   !! ATTAQUE LOURDE !!") : TEXT(""))));
 		}

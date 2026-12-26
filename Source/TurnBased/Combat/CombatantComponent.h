@@ -47,7 +47,7 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
 	int32 XP = 0;
 
-	/** Reduit les degats recus de moitie jusqu'au prochain tour du combattant. */
+	/** Reduit les degats recus (voir GetGuardPercent) jusqu'au prochain tour du combattant. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
 	bool bDefending = false;
 
@@ -60,11 +60,37 @@ public:
 	bool IsDead() const { return HP <= 0; }
 	void RestoreFull();
 
+	/** Classe du heros, donnee par HeroClasses::Apply. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
+	EHeroClass HeroClass = EHeroClass::None;
+
+	/** Multiplicateur de tous les degats infliges : rage du Berserker, selon ses PV perdus. */
+	float GetRageMultiplier() const;
+
+	/** Multiplicateur d'un coup du heros selon son timing (classe et competences comprises). */
+	float GetStrikeMultiplier(bool bPerfect) const;
+
+	/** Part des degats bloquee en defense, en %. */
+	int32 GetGuardPercent() const;
+
 	/** Competences choisies par le heros. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
 	TArray<EHeroSkill> Skills;
 
 	bool HasSkill(EHeroSkill Skill) const { return Skills.Contains(Skill); }
+
+	/** Objets trouves par le heros. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
+	TArray<EHeroItem> Items;
+
+	bool HasItem(EHeroItem Item) const { return Items.Contains(Item); }
+
+	/** Poison subi : blesse au debut de chaque tour de ce combattant, puis baisse de 1. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Combat")
+	int32 Poison = 0;
+
+	/** Degats qui ignorent la defense et la garde (poison, pointes). */
+	void LoseHP(int32 Amount) { HP = FMath::Max(0, HP - Amount); }
 
 	/** Remet a zero ce qui ne dure qu'un combat. */
 	void BeginCombat();

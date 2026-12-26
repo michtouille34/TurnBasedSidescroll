@@ -1,7 +1,6 @@
-#include "UI/SkillChoiceWidget.h"
+#include "UI/CardChoiceWidget.h"
 
 #include "Blueprint/WidgetTree.h"
-#include "Combat/HeroSkills.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "Components/ButtonSlot.h"
@@ -11,7 +10,10 @@
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/World.h"
 #include "InputCoreTypes.h"
+#include "Widgets/SViewport.h"
 
 namespace
 {
@@ -19,6 +21,7 @@ namespace
 	constexpr double InputDelay = 0.6;
 
 	constexpr float CardWidth = 320.f;
+	constexpr float CardHeight = 230.f;
 
 	UTextBlock* MakeText(UWidgetTree* Tree, const FString& Text, int32 Size, const FLinearColor& Color)
 	{
@@ -33,14 +36,15 @@ namespace
 	}
 }
 
-void USkillChoiceWidget::Setup(const TArray<EHeroSkill>& InChoices, int32 HeroLevel)
+void UCardChoiceWidget::Setup(const FString& InTitle, const FString& InSubtitle, const TArray<FChoiceCard>& InCards)
 {
-	Choices = InChoices;
-	Level = HeroLevel;
+	Title = InTitle;
+	Subtitle = InSubtitle;
+	Cards = InCards;
 	OpenTime = FPlatformTime::Seconds();
 }
 
-TSharedRef<SWidget> USkillChoiceWidget::RebuildWidget()
+TSharedRef<SWidget> UCardChoiceWidget::RebuildWidget()
 {
 	if (WidgetTree && !WidgetTree->RootWidget)
 	{
@@ -49,7 +53,7 @@ TSharedRef<SWidget> USkillChoiceWidget::RebuildWidget()
 	return Super::RebuildWidget();
 }
 
-void USkillChoiceWidget::BuildTree()
+void UCardChoiceWidget::BuildTree()
 {
 	UBorder* Background = WidgetTree->ConstructWidget<UBorder>();
 	Background->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.8f));
@@ -61,24 +65,26 @@ void USkillChoiceWidget::BuildTree()
 	Background->SetContent(Column);
 
 	UVerticalBoxSlot* TitleSlot = Column->AddChildToVerticalBox(
-		MakeText(WidgetTree, FString::Printf(TEXT("NIVEAU %d !"), Level), 52, FLinearColor(1.f, 0.8f, 0.1f)));
+		MakeText(WidgetTree, Title, 52, FLinearColor(1.f, 0.8f, 0.1f)));
 	TitleSlot->SetHorizontalAlignment(HAlign_Center);
 	UVerticalBoxSlot* SubtitleSlot = Column->AddChildToVerticalBox(
-		MakeText(WidgetTree, TEXT("Choisis une compétence (clic ou touches 1 à 3)"), 20, FLinearColor::White));
+		MakeText(WidgetTree, Subtitle, 20, FLinearColor::White));
 	SubtitleSlot->SetHorizontalAlignment(HAlign_Center);
 	SubtitleSlot->SetPadding(FMargin(0.f, 4.f, 0.f, 32.f));
 
 	UHorizontalBox* Row = WidgetTree->ConstructWidget<UHorizontalBox>();
 	Column->AddChildToVerticalBox(Row)->SetHorizontalAlignment(HAlign_Center);
 
-	for (int32 Index = 0; Index < FMath::Min(Choices.Num(), MaxChoices); ++Index)
+	for (int32 Index = 0; Index < FMath::Min(Cards.Num(), MaxCards); ++Index)
 	{
-		const HeroSkills::FInfo& Info = HeroSkills::Get(Choices[Index]);
+		const FChoiceCard& Info = Cards[Index];
 
 		UVerticalBox* Content = WidgetTree->ConstructWidget<UVerticalBox>();
-		Content->AddChildToVerticalBox(MakeText(WidgetTree, FString::Printf(TEXT("%d · %s"), Index + 1, Info.Name), 22, FLinearColor::Black))
+		Content->AddChildToVerticalBox(MakeText(WidgetTree, FString::Printf(TEXT("%d · %s"), Index + 1, *Info.Name), 22, FLinearColor::Black))
 			->SetPadding(FMargin(0.f, 0.f, 0.f, 16.f));
-		UTextBlock* Description = MakeText(WidgetTree, Info.Description, 17, FLinearColor::Black);
+		// Espaces insecables : pas de "%" ou de ":" seul en debut de ligne.
+		const FString Text = Info.Description.Replace(TEXT(" %"), TEXT("\u00A0%")).Replace(TEXT(" :"), TEXT("\u00A0:"));
+		UTextBlock* Description = MakeText(WidgetTree, Text, 17, FLinearColor::Black);
 		Description->SetWrapTextAt(CardWidth - 40.f);
 		Content->AddChildToVerticalBox(Description)->SetHorizontalAlignment(HAlign_Center);
 
@@ -89,29 +95,42 @@ void USkillChoiceWidget::BuildTree()
 			CardSlot->SetVerticalAlignment(VAlign_Center);
 			CardSlot->SetPadding(FMargin(14.f));
 		}
-		Cards.Add(Card);
+		CardButtons.Add(Card);
 
 		USizeBox* CardSize = WidgetTree->ConstructWidget<USizeBox>();
 		CardSize->SetWidthOverride(CardWidth);
-		CardSize->SetHeightOverride(200.f);
+		CardSize->SetHeightOverride(CardHeight);
 		CardSize->AddChild(Card);
 		Row->AddChildToHorizontalBox(CardSize)->SetPadding(FMargin(12.f, 0.f));
 	}
 
-	if (Cards.IsValidIndex(0)) { Cards[0]->OnClicked.AddDynamic(this, &USkillChoiceWidget::OnCard0Clicked); }
-	if (Cards.IsValidIndex(1)) { Cards[1]->OnClicked.AddDynamic(this, &USkillChoiceWidget::OnCard1Clicked); }
-	if (Cards.IsValidIndex(2)) { Cards[2]->OnClicked.AddDynamic(this, &USkillChoiceWidget::OnCard2Clicked); }
+	if (CardButtons.IsValidIndex(0)) { CardButtons[0]->OnClicked.AddDynamic(this, &UCardChoiceWidget::OnCard0Clicked); }
+	if (CardButtons.IsValidIndex(1)) { CardButtons[1]->OnClicked.AddDynamic(this, &UCardChoiceWidget::OnCard1Clicked); }
+	if (CardButtons.IsValidIndex(2)) { CardButtons[2]->OnClicked.AddDynamic(this, &UCardChoiceWidget::OnCard2Clicked); }
 }
 
-void USkillChoiceWidget::FocusFirstCard()
+void UCardChoiceWidget::FocusFirstCard()
 {
-	if (Cards.IsValidIndex(0))
+	if (CardButtons.IsValidIndex(0))
 	{
-		Cards[0]->SetKeyboardFocus();
+		CardButtons[0]->SetKeyboardFocus();
 	}
 }
 
-FReply USkillChoiceWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
+void UCardChoiceWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+
+	// Au lancement, la fenetre de jeu reprend le focus juste apres l'ouverture de l'ecran.
+	const UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr;
+	const TSharedPtr<SViewport> ViewportWidget = Viewport ? Viewport->GetGameViewportWidget() : nullptr;
+	if (ViewportWidget && ViewportWidget->HasKeyboardFocus())
+	{
+		FocusFirstCard();
+	}
+}
+
+FReply UCardChoiceWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 {
 	// Rangee du haut (QWERTY et AZERTY) et pave numerique.
 	const FKey Key = InKeyEvent.GetKey();
@@ -128,12 +147,19 @@ FReply USkillChoiceWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FK
 	return Super::NativeOnKeyDown(InGeometry, InKeyEvent);
 }
 
-void USkillChoiceWidget::Choose(int32 Index)
+FReply UCardChoiceWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
 {
-	if (bChosen || !Choices.IsValidIndex(Index) || FPlatformTime::Seconds() - OpenTime < InputDelay)
+	// Un clic a cote des cartes ne doit pas faire perdre le focus clavier.
+	FocusFirstCard();
+	return FReply::Handled();
+}
+
+void UCardChoiceWidget::Choose(int32 Index)
+{
+	if (bChosen || !Cards.IsValidIndex(Index) || FPlatformTime::Seconds() - OpenTime < InputDelay)
 	{
 		return;
 	}
 	bChosen = true;
-	OnSkillChosen.ExecuteIfBound(Choices[Index]);
+	OnCardChosen.ExecuteIfBound(Index);
 }

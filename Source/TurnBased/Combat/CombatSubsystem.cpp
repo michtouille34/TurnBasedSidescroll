@@ -43,6 +43,9 @@ bool UCombatSubsystem::StartCombat(ASideScrollerCharacter* InHero, AOverworldEne
 	E->BeginCombat();
 	bEnemyHeavyAttackPlanned = false;
 	HeroTurnCount = 0;
+	ComboCount = 0;
+	bSpringLoaded = false;
+	bEnemyStunned = false;
 
 	InHero->EnterCombat(InEnemy);
 	InEnemy->EnterCombat(InHero);
@@ -60,9 +63,18 @@ bool UCombatSubsystem::StartCombat(ASideScrollerCharacter* InHero, AOverworldEne
 	if (bHeroFirstStrike)
 	{
 		const bool bHeavyLanding = H->HasSkill(EHeroSkill::HeavyLanding);
-		const int32 Damage = E->ReceiveDamage(H->Stats.Attack, bHeavyLanding ? 2.f : 1.f);
+		const int32 Damage = E->ReceiveDamage(H->Stats.Attack, (bHeavyLanding ? 2.f : 1.f) * GetHeroDamageMultiplier());
 		NotifyHit(InEnemy, Damage, bHeavyLanding, false);
 		Log(FString::Printf(TEXT("Attaque surprise ! %s subit %d dégâts."), *E->DisplayName, Damage));
+		if (H->HasItem(EHeroItem::BlackVial))
+		{
+			E->Poison += VialPoison;
+		}
+		if (H->HasItem(EHeroItem::IronBoots))
+		{
+			bEnemyStunned = true;
+			Log(FString::Printf(TEXT("%s est assommé !"), *E->DisplayName));
+		}
 		if (E->IsDead())
 		{
 			After(StepDelay, [this]() { AfterHeroAction(); });
@@ -147,6 +159,7 @@ void UCombatSubsystem::SubmitPlayerAction(ECombatAction Action)
 	{
 		H->bDefending = true;
 		H->AddEnergy(2);
+		bSpringLoaded = H->HasItem(EHeroItem::CoiledSpring);
 		Log(TEXT("Tu te mets en garde (+2 énergie)."));
 		break;
 	}
@@ -224,6 +237,32 @@ int32 UCombatSubsystem::GetPowerStrikeCost() const
 	return HeroHasSkill(EHeroSkill::Thrifty) ? PowerStrikeCost - 1 : PowerStrikeCost;
 }
 
+int32 UCombatSubsystem::GetComboPercent() const
+{
+	const UCombatantComponent* H = GetHeroCombatant();
+	return H && H->HasItem(EHeroItem::Metronome) ? FMath::Min(ComboCount * 10, 50) : 0;
+}
+
+float UCombatSubsystem::GetHeroDamageMultiplier() const
+{
+	const UCombatantComponent* H = GetHeroCombatant();
+	const UCombatantComponent* E = GetEnemyCombatant();
+	if (!H || !E)
+	{
+		return 1.f;
+	}
+	float Multiplier = H->GetRageMultiplier() * (1.f + GetComboPercent() / 100.f);
+	if (H->HasItem(EHeroItem::CrackedAmulet) && H->HP * 100 < H->Stats.MaxHP * 40)
+	{
+		Multiplier *= 1.5f;
+	}
+	if (H->HasItem(EHeroItem::ExecutionerAxe) && E->HP * 100 < E->Stats.MaxHP * 35)
+	{
+		Multiplier *= 1.5f;
+	}
+	return Multiplier;
+}
+
 float UCombatSubsystem::GetTimingWindow() const
 {
 	return HeroHasSkill(EHeroSkill::KeenEye) ? KeenEyeTimingWindow : TimingWindow;
@@ -278,6 +317,8 @@ void UCombatSubsystem::ResolveHeroStrike(bool bPowerStrike, bool bPerfect)
 	{
 		Log(FString::Printf(TEXT("%s esquive ! Vise la zone verte pour la toucher à coup sûr."), *E->DisplayName));
 		OnHit.Broadcast(Enemy.Get(), 0, false);
+		UpdateCombo(false);
+		bSpringLoaded = false;
 		After(StepDelay, [this]() { AfterHeroAction(); });
 		return;
 	}
@@ -285,8 +326,14 @@ void UCombatSubsystem::ResolveHeroStrike(bool bPowerStrike, bool bPerfect)
 	const int32 RawDamage = bPowerStrike
 		? H->Stats.Attack * 2 + FMath::RandRange(0, 3)
 		: H->Stats.Attack + FMath::RandRange(-1, 2);
-	const float PerfectMultiplier = H->HasSkill(EHeroSkill::CriticalStrike) ? CriticalHitMultiplier : PerfectHitMultiplier;
-	const int32 Damage = E->ReceiveDamage(RawDamage, bPerfect ? PerfectMultiplier : 1.f);
+	const int32 Damage = E->ReceiveDamage(RawDamage,
+		H->GetStrikeMultiplier(bPerfect) * GetHeroDamageMultiplier() * (bSpringLoaded ? 1.6f : 1.f));
+	bSpringLoaded = false;
+	UpdateCombo(bPerfect);
+	if (bPerfect && H->HasItem(EHeroItem::PoisonDagger))
+	{
+		E->Poison += DaggerPoison;
+	}
 	const int32 Healed = H->HasSkill(EHeroSkill::Vampirism) ? H->Heal(FMath::Max(1, Damage / 4)) : 0;
 	NotifyHit(Enemy.Get(), Damage, bPowerStrike, bPerfect);
 	PerfectHitCount += bPerfect ? 1 : 0;
@@ -339,6 +386,50 @@ void UCombatSubsystem::BeginEnemyTurn()
 
 	UCombatantComponent* E = GetEnemyCombatant();
 	E->bDefending = false;
+	if (E->Poison <= 0)
+	{
+		PerformEnemyAction();
+		return;
+	}
+
+	const int32 Damage = E->Poison * (GetHeroCombatant()->HasItem(EHeroItem::BlackVial) ? 2 : 1);
+	--E->Poison;
+	E->LoseHP(Damage);
+	NotifyHit(Enemy.Get(), Damage, false, false);
+	Log(FString::Printf(TEXT("Le poison ronge %s : %d dégâts."), *E->DisplayName, Damage));
+	After(StepDelay, [this]()
+	{
+		if (!HasValidParticipants())
+		{
+			Abort();
+		}
+		else if (!GetEnemyCombatant()->IsDead())
+		{
+			PerformEnemyAction();
+		}
+		else if (ReviveEnemyOrWin())
+		{
+			After(StepDelay, [this]() { PerformEnemyAction(); });
+		}
+	});
+}
+
+void UCombatSubsystem::PerformEnemyAction()
+{
+	if (!HasValidParticipants())
+	{
+		Abort();
+		return;
+	}
+	UCombatantComponent* E = GetEnemyCombatant();
+	if (bEnemyStunned)
+	{
+		bEnemyStunned = false;
+		bEnemyHeavyAttackPlanned = false;
+		Log(FString::Printf(TEXT("%s est encore sonné et perd son tour."), *E->DisplayName));
+		After(StepDelay, [this]() { AfterEnemyAction(); });
+		return;
+	}
 
 	// IA simple : execute l'attaque lourde annoncee, sinon se protege parfois
 	// quand elle est faible, sinon attaque normalement.
@@ -375,6 +466,11 @@ void UCombatSubsystem::ResolveEnemyStrike(bool bHeavyAttack, bool bParry)
 	const int32 Damage = H->ReceiveDamage(RawDamage, bParry ? ParryMultiplier : 1.f);
 	NotifyHit(Hero.Get(), Damage, bHeavyAttack, bParry);
 	ParryCount += bParry ? 1 : 0;
+	UpdateCombo(bParry);
+	if (bParry && H->HasItem(EHeroItem::CounterGlove))
+	{
+		H->AddEnergy(2);
+	}
 	Log(FString::Printf(TEXT("%s%s %s : tu subis %d dégâts."),
 		bParry ? TEXT("PARADE ! ") : TEXT(""),
 		*E->DisplayName,
@@ -387,9 +483,16 @@ void UCombatSubsystem::ResolveEnemyStrike(bool bHeavyAttack, bool bParry)
 	}
 	if (bParry && !H->IsDead() && H->HasSkill(EHeroSkill::Riposte))
 	{
-		const int32 RiposteDamage = E->ReceiveDamage(H->Stats.Attack, 0.5f);
+		const int32 RiposteDamage = E->ReceiveDamage(H->Stats.Attack, 0.5f * GetHeroDamageMultiplier());
 		NotifyHit(Enemy.Get(), RiposteDamage, false, false);
 		Log(FString::Printf(TEXT("Riposte ! %s subit %d dégâts."), *E->DisplayName, RiposteDamage));
+	}
+	if (H->bDefending && !H->IsDead() && !E->IsDead() && H->HasItem(EHeroItem::SpikedShield))
+	{
+		const int32 SpikeDamage = H->Stats.Defense * 2;
+		E->LoseHP(SpikeDamage);
+		NotifyHit(Enemy.Get(), SpikeDamage, false, false);
+		Log(FString::Printf(TEXT("%s se blesse sur tes pointes : %d dégâts."), *E->DisplayName, SpikeDamage));
 	}
 
 	After(StepDelay, [this]() { AfterEnemyAction(); });
@@ -407,7 +510,7 @@ void UCombatSubsystem::AfterEnemyAction()
 	}
 	else if (GetEnemyCombatant()->IsDead())
 	{
-		// Vaincu par une riposte.
+		// Vaincu par une riposte ou des pointes.
 		if (ReviveEnemyOrWin())
 		{
 			After(StepDelay, [this]() { BeginHeroTurn(); });
@@ -439,6 +542,11 @@ void UCombatSubsystem::EndCombat(ECombatState Result)
 		Log(FString::Printf(TEXT("Victoire ! %s est vaincu. +%d XP"), *E->DisplayName, E->XPReward));
 		const int32 Levels = H->GainXP(E->XPReward);
 		PendingSkillChoices += Levels;
+		++PendingItemChoices;
+		if (H->HasItem(EHeroItem::HealingFlask))
+		{
+			H->Heal(H->Stats.MaxHP / 4);
+		}
 		if (Levels > 0)
 		{
 			Log(FString::Printf(TEXT("Niveau %d atteint ! Stats améliorées, PV restaurés."), H->Level));
@@ -456,9 +564,9 @@ void UCombatSubsystem::EndCombat(ECombatState Result)
 			{
 				OnLevelCompleted.Broadcast();
 			}
-			else if (PendingSkillChoices > 0)
+			else
 			{
-				OnSkillChoiceAvailable.Broadcast();
+				OnRewardsAvailable.Broadcast();
 			}
 		});
 		break;

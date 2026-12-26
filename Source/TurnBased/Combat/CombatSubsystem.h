@@ -12,7 +12,7 @@ class UCombatantComponent;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCombatLog, const FString&, Message);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCombatStateChanged, ECombatState, NewState);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLevelCompleted);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnSkillChoiceAvailable);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnRewardsAvailable);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnCombatHit, AActor*, Target, int32, Damage, bool, bTimed);
 
 /**
@@ -57,6 +57,17 @@ public:
 	int32 GetPendingSkillChoices() const { return PendingSkillChoices; }
 	void ConsumeSkillChoice() { PendingSkillChoices = FMath::Max(0, PendingSkillChoices - 1); }
 
+	/** Objets a choisir : un par combat gagne. */
+	int32 GetPendingItemChoices() const { return PendingItemChoices; }
+	void ConsumeItemChoice() { PendingItemChoices = FMath::Max(0, PendingItemChoices - 1); }
+
+	/** Metronome : bonus de degats actuel, en %. */
+	int32 GetComboPercent() const;
+
+	/** Poison ajoute par coup parfait (Dague) et par saut (Fiole). */
+	static constexpr int32 DaggerPoison = 3;
+	static constexpr int32 VialPoison = 2;
+
 	/** Chance (en %) que l'ennemi prepare une attaque lourde a chaque tour. */
 	static constexpr int32 HeavyAttackChance = 25;
 
@@ -96,9 +107,7 @@ public:
 	static constexpr float TimingWindow = 0.3f;
 	static constexpr float KeenEyeTimingWindow = 0.45f;
 
-	/** Degats infliges avec un coup parfait / subis avec une parade. */
-	static constexpr float PerfectHitMultiplier = 1.25f;
-	static constexpr float CriticalHitMultiplier = 1.6f;
+	/** Degats subis avec une parade. */
 	static constexpr float ParryMultiplier = 0.5f;
 
 	UPROPERTY(BlueprintAssignable, Category = "Combat")
@@ -115,9 +124,9 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Combat")
 	FOnLevelCompleted OnLevelCompleted;
 
-	/** Le heros a gagne au moins un niveau (le combat est deja ferme) : il peut choisir une competence. */
+	/** Combat gagne (et deja ferme) : des competences ou des objets sont a choisir. */
 	UPROPERTY(BlueprintAssignable, Category = "Combat")
-	FOnSkillChoiceAvailable OnSkillChoiceAvailable;
+	FOnRewardsAvailable OnRewardsAvailable;
 
 	/** Compteurs depuis le debut du niveau, pour l'ecran de victoire. */
 	int32 GetPerfectHitCount() const { return PerfectHitCount; }
@@ -131,6 +140,12 @@ private:
 	float GetTimingWindow() const;
 	bool HeroHasSkill(EHeroSkill Skill) const;
 
+	/** Bonus de degats du heros valables pour tous ses coups (rage, amulette, metronome, hache). */
+	float GetHeroDamageMultiplier() const;
+
+	/** Metronome : enchaine ou remet a zero la serie. */
+	void UpdateCombo(bool bTimed) { ComboCount = bTimed ? ComboCount + 1 : 0; }
+
 	/** L'ennemi vient de tomber a 0 PV : il se releve ou le combat est gagne. Renvoie vrai s'il se releve. */
 	bool ReviveEnemyOrWin();
 
@@ -141,7 +156,9 @@ private:
 	void Abort();
 
 	void BeginHeroTurn();
+	/** Effets de debut de tour (poison), puis action de l'ennemi. */
 	void BeginEnemyTurn();
+	void PerformEnemyAction();
 	void AfterHeroAction();
 
 	/** Lance l'elan d'un coup, puis appelle OnImpact(appui reussi ?) a l'impact. */
@@ -158,7 +175,13 @@ private:
 	bool bEnemyHeavyAttackPlanned = false;
 	int32 HeroTurnCount = 0;
 
+	// Etats d'objets, remis a zero a chaque combat.
+	int32 ComboCount = 0;
+	bool bSpringLoaded = false;
+	bool bEnemyStunned = false;
+
 	int32 PendingSkillChoices = 0;
+	int32 PendingItemChoices = 0;
 	int32 PerfectHitCount = 0;
 	int32 ParryCount = 0;
 	int32 DefeatCount = 0;

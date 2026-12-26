@@ -40,6 +40,16 @@ enum class ECombatTrait : uint8
 	Charger UMETA(DisplayName = "Colosse")
 };
 
+/** Classe choisie au debut de la partie. Textes et bonus dans HeroClasses.cpp. */
+UENUM(BlueprintType)
+enum class EHeroClass : uint8
+{
+	None      UMETA(DisplayName = "Aucune"),
+	Duelist   UMETA(DisplayName = "Duelliste"),
+	Guardian  UMETA(DisplayName = "Gardien"),
+	Berserker UMETA(DisplayName = "Berserker")
+};
+
 /** Competences passives que le heros peut choisir en montant de niveau. Textes dans HeroSkills.cpp. */
 UENUM(BlueprintType)
 enum class EHeroSkill : uint8
@@ -52,6 +62,22 @@ enum class EHeroSkill : uint8
 	IronGuard,
 	SecondWind,
 	HeavyLanding
+};
+
+/** Objets trouves apres un combat. Textes dans HeroItems.cpp. */
+UENUM(BlueprintType)
+enum class EHeroItem : uint8
+{
+	PoisonDagger,
+	BlackVial,
+	SpikedShield,
+	CrackedAmulet,
+	Metronome,
+	CounterGlove,
+	CoiledSpring,
+	ExecutionerAxe,
+	HealingFlask,
+	IronBoots
 };
 
 /** Statistiques de base d'un combattant. */

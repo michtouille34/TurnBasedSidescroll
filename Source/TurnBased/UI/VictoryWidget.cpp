@@ -3,6 +3,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Combat/CombatantComponent.h"
 #include "Combat/CombatSubsystem.h"
+#include "Combat/HeroClasses.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "Components/HorizontalBox.h"
@@ -73,6 +74,10 @@ void UVictoryWidget::BuildTree()
 
 	if (const ASideScrollerCharacter* Hero = Cast<ASideScrollerCharacter>(GetOwningPlayerPawn()))
 	{
+		if (Hero->GetCombatant()->HeroClass != EHeroClass::None)
+		{
+			AddLine(Column, FString::Printf(TEXT("Classe : %s"), HeroClasses::GetName(Hero->GetCombatant()->HeroClass)), 22, Soft, 8.f);
+		}
 		AddLine(Column, FString::Printf(TEXT("Niveau atteint : %d"), Hero->GetCombatant()->Level), 22, Soft, 8.f);
 	}
 	if (const UCombatSubsystem* Combat = GetWorld() ? GetWorld()->GetSubsystem<UCombatSubsystem>() : nullptr)

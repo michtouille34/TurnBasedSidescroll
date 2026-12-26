@@ -16,7 +16,7 @@ int32 UCombatantComponent::ReceiveDamage(int32 RawDamage, float Multiplier)
 	int32 Damage = FMath::Max(1, RawDamage - Stats.Defense);
 	if (bDefending)
 	{
-		Damage = FMath::Max(1, Damage / (HasSkill(EHeroSkill::IronGuard) ? 4 : 2));
+		Damage = FMath::Max(1, Damage * (100 - GetGuardPercent()) / 100);
 	}
 	Damage = FMath::Max(1, FMath::RoundToInt(Damage * Multiplier));
 	if (Damage >= HP && IsSecondWindReady())
@@ -29,10 +29,42 @@ int32 UCombatantComponent::ReceiveDamage(int32 RawDamage, float Multiplier)
 	return Damage;
 }
 
+float UCombatantComponent::GetRageMultiplier() const
+{
+	if (HeroClass != EHeroClass::Berserker || Stats.MaxHP <= 0)
+	{
+		return 1.f;
+	}
+	const float MissingHP = 1.f - static_cast<float>(HP) / Stats.MaxHP;
+	return 1.f + 0.75f * FMath::Clamp(MissingHP, 0.f, 1.f);
+}
+
+float UCombatantComponent::GetStrikeMultiplier(bool bPerfect) const
+{
+	const bool bDuelist = HeroClass == EHeroClass::Duelist;
+	if (!bPerfect)
+	{
+		return bDuelist ? 0.8f : 1.f;
+	}
+	return 1.25f
+		+ (HasSkill(EHeroSkill::CriticalStrike) ? 0.35f : 0.f)
+		+ (bDuelist ? 0.25f : 0.f);
+}
+
+int32 UCombatantComponent::GetGuardPercent() const
+{
+	if (HasSkill(EHeroSkill::IronGuard))
+	{
+		return 75;
+	}
+	return HeroClass == EHeroClass::Berserker ? 30 : 50;
+}
+
 void UCombatantComponent::BeginCombat()
 {
 	bDefending = false;
 	bSecondWindUsed = false;
+	Poison = 0;
 }
 
 int32 UCombatantComponent::Heal(int32 Amount)

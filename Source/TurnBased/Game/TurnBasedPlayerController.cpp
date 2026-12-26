@@ -3,13 +3,16 @@
 #include "Blueprint/UserWidget.h"
 #include "Combat/CombatantComponent.h"
 #include "Combat/CombatSubsystem.h"
+#include "Combat/HeroClasses.h"
+#include "Combat/HeroItems.h"
 #include "Combat/HeroSkills.h"
 #include "Components/InputComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "Player/SideScrollerCharacter.h"
+#include "UI/CardChoiceWidget.h"
 #include "UI/GameHUDWidget.h"
-#include "UI/SkillChoiceWidget.h"
+#include "TimerManager.h"
 #include "UI/VictoryWidget.h"
 
 void ATurnBasedPlayerController::BeginPlay()
@@ -31,9 +34,12 @@ void ATurnBasedPlayerController::BeginPlay()
 	{
 		Combat->OnStateChanged.AddUniqueDynamic(this, &ATurnBasedPlayerController::HandleCombatStateChanged);
 		Combat->OnLevelCompleted.AddUniqueDynamic(this, &ATurnBasedPlayerController::HandleLevelCompleted);
-		Combat->OnSkillChoiceAvailable.AddUniqueDynamic(this, &ATurnBasedPlayerController::ShowSkillChoice);
+		Combat->OnRewardsAvailable.AddUniqueDynamic(this, &ATurnBasedPlayerController::ShowNextReward);
 	}
 	SetInputMode(FInputModeGameOnly());
+
+	// Une image plus tard : le heros et le niveau sont alors prets.
+	GetWorldTimerManager().SetTimerForNextTick(this, &ATurnBasedPlayerController::ShowClassChoice);
 }
 
 void ATurnBasedPlayerController::SetupInputComponent()
@@ -90,66 +96,133 @@ void ATurnBasedPlayerController::HandleLevelCompleted()
 	VictoryWidget->FocusReplayButton();
 }
 
-void ATurnBasedPlayerController::ShowSkillChoice()
+UCombatantComponent* ATurnBasedPlayerController::GetHeroCombatant() const
 {
 	const ASideScrollerCharacter* Hero = Cast<ASideScrollerCharacter>(GetPawn());
-	const TArray<EHeroSkill> Choices = Hero
-		? HeroSkills::RollChoices(Hero->GetCombatant()->Skills, USkillChoiceWidget::MaxChoices)
-		: TArray<EHeroSkill>();
-	SkillChoiceWidget = Choices.Num() > 0
-		? CreateWidget<USkillChoiceWidget>(this, USkillChoiceWidget::StaticClass())
-		: nullptr;
-	if (!SkillChoiceWidget)
+	return Hero ? Hero->GetCombatant() : nullptr;
+}
+
+void ATurnBasedPlayerController::ShowClassChoice()
+{
+	const UCombatantComponent* Hero = GetHeroCombatant();
+	if (!Hero || Hero->HeroClass != EHeroClass::None)
 	{
-		CloseSkillChoice();
 		return;
 	}
 
-	SkillChoiceWidget->Setup(Choices, Hero->GetCombatant()->Level);
-	SkillChoiceWidget->OnSkillChosen.BindUObject(this, &ATurnBasedPlayerController::HandleSkillChosen);
-	SkillChoiceWidget->AddToViewport(10);
+	TArray<FChoiceCard> Cards;
+	for (const HeroClasses::FInfo& Info : HeroClasses::GetAll())
+	{
+		Cards.Add({ Info.Name, Info.Description });
+	}
+	ShowCards(TEXT("CHOISIS TA CLASSE"), TEXT("Elle te suit toute la partie (clic ou touches 1 à 3)"), Cards, [this](int32 Index)
+	{
+		if (UCombatantComponent* Chosen = GetHeroCombatant())
+		{
+			HeroClasses::Apply(*Chosen, HeroClasses::GetAll()[Index].Class);
+		}
+	});
+}
+
+void ATurnBasedPlayerController::ShowNextReward()
+{
+	UCombatSubsystem* Combat = GetWorld()->GetSubsystem<UCombatSubsystem>();
+	if (!Combat || !GetHeroCombatant())
+	{
+		return;
+	}
+	while (Combat->GetPendingSkillChoices() > 0)
+	{
+		Combat->ConsumeSkillChoice();
+		if (ShowSkillChoice())
+		{
+			return;
+		}
+	}
+	while (Combat->GetPendingItemChoices() > 0)
+	{
+		Combat->ConsumeItemChoice();
+		if (ShowItemChoice())
+		{
+			return;
+		}
+	}
+}
+
+bool ATurnBasedPlayerController::ShowSkillChoice()
+{
+	const UCombatantComponent* Hero = GetHeroCombatant();
+	const TArray<EHeroSkill> Choices = HeroSkills::RollChoices(Hero->Skills, UCardChoiceWidget::MaxCards);
+	TArray<FChoiceCard> Cards;
+	for (const EHeroSkill Skill : Choices)
+	{
+		const HeroSkills::FInfo& Info = HeroSkills::Get(Skill);
+		Cards.Add({ Info.Name, Info.Description });
+	}
+	return ShowCards(FString::Printf(TEXT("NIVEAU %d !"), Hero->Level), TEXT("Choisis une compétence (clic ou touches 1 à 3)"), Cards,
+		[this, Choices](int32 Index)
+		{
+			if (UCombatantComponent* Owner = GetHeroCombatant())
+			{
+				Owner->Skills.AddUnique(Choices[Index]);
+			}
+			ShowNextReward();
+		});
+}
+
+bool ATurnBasedPlayerController::ShowItemChoice()
+{
+	const TArray<EHeroItem> Choices = HeroItems::RollChoices(GetHeroCombatant()->Items, UCardChoiceWidget::MaxCards);
+	TArray<FChoiceCard> Cards;
+	for (const EHeroItem Item : Choices)
+	{
+		const HeroItems::FInfo& Info = HeroItems::Get(Item);
+		Cards.Add({ Info.Name, Info.Description });
+	}
+	return ShowCards(TEXT("BUTIN"), TEXT("Choisis un objet (clic ou touches 1 à 3)"), Cards,
+		[this, Choices](int32 Index)
+		{
+			if (UCombatantComponent* Owner = GetHeroCombatant())
+			{
+				Owner->Items.AddUnique(Choices[Index]);
+			}
+			ShowNextReward();
+		});
+}
+
+bool ATurnBasedPlayerController::ShowCards(const FString& Title, const FString& Subtitle, const TArray<FChoiceCard>& Cards, TFunction<void(int32)> OnChosen)
+{
+	CardWidget = Cards.Num() > 0 ? CreateWidget<UCardChoiceWidget>(this, UCardChoiceWidget::StaticClass()) : nullptr;
+	if (!CardWidget)
+	{
+		return false;
+	}
+	CardWidget->Setup(Title, Subtitle, Cards);
+	CardWidget->OnCardChosen.BindWeakLambda(this, [this, OnChosen = MoveTemp(OnChosen)](int32 Index)
+	{
+		CloseCards();
+		OnChosen(Index);
+	});
+	CardWidget->AddToViewport(10);
 
 	SetPause(true);
 	SetShowMouseCursor(true);
 	SetInputMode(FInputModeUIOnly());
-	SkillChoiceWidget->FocusFirstCard();
+	CardWidget->FocusFirstCard();
+	return true;
 }
 
-void ATurnBasedPlayerController::HandleSkillChosen(EHeroSkill Skill)
+void ATurnBasedPlayerController::CloseCards()
 {
-	if (const ASideScrollerCharacter* Hero = Cast<ASideScrollerCharacter>(GetPawn()))
+	if (CardWidget)
 	{
-		Hero->GetCombatant()->Skills.AddUnique(Skill);
+		CardWidget->RemoveFromParent();
+		CardWidget = nullptr;
 	}
-	if (SkillChoiceWidget)
-	{
-		SkillChoiceWidget->RemoveFromParent();
-		SkillChoiceWidget = nullptr;
-	}
-
-	// Plusieurs niveaux gagnes d'un coup : un choix par niveau.
-	UCombatSubsystem* Combat = GetWorld()->GetSubsystem<UCombatSubsystem>();
-	if (Combat)
-	{
-		Combat->ConsumeSkillChoice();
-	}
-	if (Combat && Combat->GetPendingSkillChoices() > 0)
-	{
-		ShowSkillChoice();
-	}
-	else
-	{
-		CloseSkillChoice();
-	}
-}
-
-void ATurnBasedPlayerController::CloseSkillChoice()
-{
 	SetPause(false);
 	SetShowMouseCursor(false);
 	SetInputMode(FInputModeGameOnly());
 }
-
 void ATurnBasedPlayerController::HandleCombatStateChanged(ECombatState NewState)
 {
 	const bool bInCombat = NewState != ECombatState::None;
